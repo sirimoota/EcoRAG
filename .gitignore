@@ -1,0 +1,9 @@
+# Local source corpus and generated indexes
+data/documents/
+data/index/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.env

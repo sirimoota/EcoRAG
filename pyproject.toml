@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ecorag"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = ["beautifulsoup4>=4.12", "PyMuPDF>=1.23"]
+
+[project.optional-dependencies]
+embeddings = ["sentence-transformers>=2.7", "chromadb>=0.5", "rank-bm25>=0.2.2"]
+test = ["pytest>=8"]
+
+[project.scripts]
+ecorag-ingest = "ecorag.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
