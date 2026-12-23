@@ -49,7 +49,7 @@ def normalize(text: str) -> str:
     # Repair common PDF glyph substitutions observed in the corpus.
     text = text.replace("\u00ea\u00ea", "•").replace("\ufb01", "fi").replace("\ufb02", "fl")
     text = re.sub(r"[\uFFFD\u0000-\u0008\u000b\u000c\u000e-\u001f]", " ", text)
-    text = re.sub(r"(?<=\w)-\s*\n\s*(?=\w)", "", text)
+    text = re.sub(r"(?<=\w)(?:-\s*|\s*)\n\s*(?=\w)", "", text)
     text = re.sub(r"[\t\r ]+", " ", text)
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 

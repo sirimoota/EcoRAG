@@ -48,6 +48,7 @@ def main() -> None:
     parser.add_argument("--build-index", action="store_true", help="Build persistent ChromaDB and BM25 indexes")
     parser.add_argument("--query", help="Run hybrid retrieval for a question")
     parser.add_argument("--answer", action="store_true", help="Return a conservative extractive answer with paragraph citations")
+    parser.add_argument("--generate", action="store_true", help="Generate a grounded answer with Gemini API")
     parser.add_argument("--top-k", type=int, default=10)
     parser.add_argument("--rerank", action="store_true", help="Rerank hybrid candidates using a local Cross-Encoder")
     parser.add_argument("--model", default="sentence-transformers/all-MiniLM-L6-v2")
@@ -60,7 +61,11 @@ def main() -> None:
         from .indexing import answer_from_evidence, retrieve
         reranker = "cross-encoder/ms-marco-MiniLM-L-6-v2" if args.rerank else None
         results = retrieve(args.query, args.output, limit=args.top_k, reranker_model=reranker)
-        output = answer_from_evidence(args.query, results) if args.answer else results
+        if args.generate:
+            from .generation import generate_gemini_answer
+            output = generate_gemini_answer(args.query, results)
+        else:
+            output = answer_from_evidence(args.query, results) if args.answer else results
         print(json.dumps(output, indent=2))
         return
     if args.source is None:

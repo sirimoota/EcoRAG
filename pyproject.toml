@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "ecorag"
 version = "0.1.0"
 requires-python = ">=3.10"
-dependencies = ["beautifulsoup4>=4.12", "PyMuPDF>=1.23"]
+dependencies = ["beautifulsoup4>=4.12", "PyMuPDF>=1.23", "python-dotenv>=1.0"]
 
 [project.optional-dependencies]
 embeddings = ["sentence-transformers>=2.7", "chromadb>=0.5", "rank-bm25>=0.2.2"]

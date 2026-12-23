@@ -71,12 +71,12 @@ class BM25Index:
         return sorted(scores, key=lambda item: item[1], reverse=True)[:limit]
 
 
-def dense_search(query: str, output: Path, model_name: str = MODEL, limit: int = 10) -> list[dict]:
+def dense_search(query: str, output: Path, model_name: str = MODEL, limit: int = 10, encoder=None) -> list[dict]:
     """Query latest versioned Chroma collection with the configured bi-encoder."""
     import chromadb
     from sentence_transformers import SentenceTransformer
     manifest = json.loads((output / "index-manifest.json").read_text(encoding="utf-8"))
-    model = SentenceTransformer(model_name, device="cpu", local_files_only=True)
+    model = encoder or SentenceTransformer(model_name, device="cpu", local_files_only=True)
     vector = model.encode([query], normalize_embeddings=True).tolist()
     client = chromadb.PersistentClient(path=str(output / "chroma"))
     collection = client.get_collection(manifest["chroma_collection"])
@@ -100,12 +100,13 @@ def hybrid_search(query: str, output: Path, limit: int = 10, candidate_count: in
     manifest = json.loads((output / "index-manifest.json").read_text(encoding="utf-8"))
     sparse_path = output / manifest["bm25_file"]
     sparse = BM25Index(sparse_path, expected_version=manifest["index_version"]).search(query, candidate_count)
-    dense = dense_search(query, output, model_name, candidate_count)
-    dense_rank = [(x["id"], -x["distance"], x["text"]) for x in dense]
-    fused = reciprocal_rank_fusion([dense_rank, sparse])[:limit]
     from sentence_transformers import SentenceTransformer
     similarity_model = SentenceTransformer(model_name, device="cpu", local_files_only=True)
+    dense = dense_search(query, output, model_name, candidate_count, encoder=similarity_model)
+    dense_rank = [(x["id"], -x["distance"], x["text"]) for x in dense]
+    fused = reciprocal_rank_fusion([dense_rank, sparse])[:limit]
     query_vector = similarity_model.encode([query], normalize_embeddings=True)[0]
+    pending = []
     with sqlite3.connect(output / "paragraphs.sqlite3") as db:
         for item in fused:
             row = db.execute("SELECT doc_id,paragraph_ids,pages,sections FROM chunks WHERE chunk_id=?", (item["id"],)).fetchone()
@@ -118,17 +119,22 @@ def hybrid_search(query: str, output: Path, limit: int = 10, candidate_count: in
                     candidates = []
                     for pid, text, page, section in paragraphs:
                         candidates.append((pid,text,page,section))
-                    vectors = similarity_model.encode([x[1] for x in candidates], normalize_embeddings=True)
-                    scored = [(float(vectors[n] @ query_vector), pid, text, page, section) for n,(pid,text,page,section) in enumerate(candidates)]
-                    scored.sort(key=lambda value: value[0], reverse=True)
-                    # Keep the best matching canonical paragraphs, never stitched chunk text.
-                    selected = scored[:3]
-                    item["text"] = "\n\n".join(text for _, _, text, _, _ in selected)
-                    item["semantic_score"] = selected[0][0] if selected else 0.0
-                    item["paragraph_ids"] = [pid for _, pid, _, _, _ in selected]
-                    item["evidence"] = [{"paragraph_id":pid,"text":text,"page":page,"section":section,"filename":db.execute("SELECT filename FROM paragraphs WHERE paragraph_id=?",(pid,)).fetchone()[0]} for _,pid,text,page,section in selected]
-                    item["pages"] = sorted({page for _, _, _, page, _ in selected if page is not None})
-                    item["sections"] = list(dict.fromkeys(section for _, _, _, section, _ in selected if section))
+                    filenames = {row[0]: row[1] for row in db.execute(f"SELECT paragraph_id,filename FROM paragraphs WHERE paragraph_id IN ({marks})", ids)}
+                    pending.append((item, candidates, filenames))
+        flat = [p[1] for _, candidates, _ in pending for p in candidates]
+        vectors = similarity_model.encode([x[1] for x in flat], batch_size=64, normalize_embeddings=True, show_progress_bar=False)
+        cursor = 0
+        for item, candidates, filenames in pending:
+            scored = [(float(vectors[cursor+n] @ query_vector), pid, text, page, section) for n,(pid,text,page,section) in enumerate(candidates)]
+            cursor += len(candidates)
+            scored.sort(key=lambda value: value[0], reverse=True)
+            selected = scored[:3]
+            item["text"] = "\n\n".join(text for _, _, text, _, _ in selected)
+            item["semantic_score"] = selected[0][0] if selected else 0.0
+            item["paragraph_ids"] = [pid for _, pid, _, _, _ in selected]
+            item["evidence"] = [{"paragraph_id":pid,"text":text,"page":page,"section":section,"filename":filenames[pid]} for _,pid,text,page,section in selected]
+            item["pages"] = sorted({page for _, _, _, page, _ in selected if page is not None})
+            item["sections"] = list(dict.fromkeys(section for _, _, _, section, _ in selected if section))
     return fused
 
 
@@ -172,9 +178,36 @@ def answer_from_evidence(query: str, results: list[dict], minimum_score: float =
             cited.append(p)
     if not cited:
         return {"answer":"I don’t have enough evidence in the indexed documents to answer that question.","refused":True,"confidence":score,"citations":[]}
-    sentences = []
-    for p in cited:
-        first = re.split(r"(?<=[.!?])\s+", p["text"])
-        if first and first[0].strip():
-            sentences.append(f"{first[0].strip()} [{p['paragraph_id']}]")
-    return {"answer":" ".join(sentences[:5]),"refused":False,"confidence":score,"citations":[{"paragraph_id":p["paragraph_id"],"document":p["filename"],"page":p["page"],"section":p["section"]} for p in cited]}
+    query_terms = set(terms(query))
+    def evidence_score(p):
+        p_terms = set(terms(p["text"]))
+        overlap = len(query_terms & p_terms) / max(1, len(query_terms))
+        quality_penalty = 0.35 if "\ufffd" in p["text"] else 0.0
+        return overlap - quality_penalty
+    cited = sorted(cited, key=evidence_score, reverse=True)[:3]
+    cited = [p for p in cited if evidence_score(p) > 0]
+    if not cited:
+        return {"answer":"I don’t have enough verified evidence in the indexed documents to answer that question.","refused":True,"confidence":score,"citations":[],"verification_issues":["No retrieved paragraph matched the question terms"]}
+    answer = "\n\n".join(f"{p['text']} [{p['paragraph_id']}]" for p in cited)
+    citations = [{"paragraph_id":p["paragraph_id"],"document":p["filename"],"page":p["page"],"section":p["section"]} for p in cited]
+    # Extractive sentences originate in canonical paragraph records; generated
+    # paraphrases are also allowed when their paragraph IDs resolve correctly.
+    return {"answer":answer,"refused":False,"confidence":score,"citations":citations,"verification_issues":[]}
+
+
+def validate_citations(answer: str, citations: list[dict], evidence: list[dict]) -> tuple[bool, list[str]]:
+    """Require every answer sentence citation to resolve to supplied evidence text."""
+    known = {item["paragraph_id"]: item for item in evidence}
+    issues = []
+    for sentence in re.split(r"(?<=[.!?])\s+(?!\[)", answer.strip()):
+        if not sentence:
+            continue
+        match = re.search(r"\[([^\]]+)\]\s*$", sentence)
+        if not match:
+            issues.append("Answer sentence has no paragraph citation")
+            continue
+        pid = match.group(1)
+        if pid not in known or not any(c.get("paragraph_id") == pid for c in citations):
+            issues.append(f"Citation does not resolve to supplied evidence: {pid}")
+            continue
+    return not issues, issues
