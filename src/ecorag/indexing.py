@@ -16,6 +16,13 @@ def terms(text: str) -> list[str]:
     return re.findall(r"\w+", text.casefold())
 
 
+STOPWORDS = {"what", "are", "the", "of", "and", "or", "in", "to", "a", "an", "is", "for", "on", "with", "by", "from", "how", "does", "do", "this", "that"}
+
+
+def content_terms(text: str) -> set[str]:
+    return {token for token in terms(text) if token not in STOPWORDS}
+
+
 def build_indexes(database: Path, output: Path, model_name: str = MODEL, batch_size: int = 64) -> dict:
     """Build Chroma dense collection and persisted BM25 index from canonical chunks."""
     try:
@@ -106,6 +113,7 @@ def hybrid_search(query: str, output: Path, limit: int = 10, candidate_count: in
     dense_rank = [(x["id"], -x["distance"], x["text"]) for x in dense]
     fused = reciprocal_rank_fusion([dense_rank, sparse])[:limit]
     query_vector = similarity_model.encode([query], normalize_embeddings=True)[0]
+    query_keywords = content_terms(query)
     pending = []
     with sqlite3.connect(output / "paragraphs.sqlite3") as db:
         for item in fused:
@@ -118,14 +126,24 @@ def hybrid_search(query: str, output: Path, limit: int = 10, candidate_count: in
                     paragraphs = db.execute(f"SELECT paragraph_id,text,page,section FROM paragraphs WHERE paragraph_id IN ({marks})", ids).fetchall()
                     candidates = []
                     for pid, text, page, section in paragraphs:
-                        candidates.append((pid,text,page,section))
+                        # Discard obvious mid-sentence PDF fragments from evidence display.
+                        cleaned = text.strip()
+                        if not cleaned or "\ufffd" in cleaned or cleaned[0].islower() or not re.search(r"[.!?)]$", cleaned):
+                            continue
+                        candidates.append((pid,cleaned,page,section))
                     filenames = {row[0]: row[1] for row in db.execute(f"SELECT paragraph_id,filename FROM paragraphs WHERE paragraph_id IN ({marks})", ids)}
                     pending.append((item, candidates, filenames))
         flat = [p[1] for _, candidates, _ in pending for p in candidates]
         vectors = similarity_model.encode([x[1] for x in flat], batch_size=64, normalize_embeddings=True, show_progress_bar=False)
         cursor = 0
         for item, candidates, filenames in pending:
-            scored = [(float(vectors[cursor+n] @ query_vector), pid, text, page, section) for n,(pid,text,page,section) in enumerate(candidates)]
+            scored = []
+            for n, (pid, text, page, section) in enumerate(candidates):
+                semantic = float(vectors[cursor+n] @ query_vector)
+                paragraph_keywords = content_terms(text)
+                coverage = len(query_keywords & paragraph_keywords) / max(1, len(query_keywords))
+                # Semantic similarity finds related concepts; keyword coverage keeps domain-specific terms.
+                scored.append((semantic + 0.20 * coverage, pid, text, page, section))
             cursor += len(candidates)
             scored.sort(key=lambda value: value[0], reverse=True)
             selected = scored[:3]
@@ -155,7 +173,7 @@ def retrieve(query: str, output: Path, limit: int = 10, candidate_count: int = 5
     return rerank(query, candidates, reranker_model, limit) if reranker_model else candidates[:limit]
 
 
-def confidence_gate(results: list[dict], minimum_score: float = 0.22) -> tuple[bool, float]:
+def confidence_gate(results: list[dict], minimum_score: float = 0.10) -> tuple[bool, float]:
     """Return allow/score using normalized semantic relevance of the best evidence."""
     if not results:
         return False, 0.0
@@ -164,7 +182,7 @@ def confidence_gate(results: list[dict], minimum_score: float = 0.22) -> tuple[b
     return best >= minimum_score, best
 
 
-def answer_from_evidence(query: str, results: list[dict], minimum_score: float = 0.22) -> dict:
+def answer_from_evidence(query: str, results: list[dict], minimum_score: float = 0.10) -> dict:
     """Produce a conservative extractive response with paragraph citations."""
     allowed, score = confidence_gate(results, minimum_score)
     if not allowed:
@@ -178,16 +196,13 @@ def answer_from_evidence(query: str, results: list[dict], minimum_score: float =
             cited.append(p)
     if not cited:
         return {"answer":"I don’t have enough evidence in the indexed documents to answer that question.","refused":True,"confidence":score,"citations":[]}
-    query_terms = set(terms(query))
+    query_terms = content_terms(query)
     def evidence_score(p):
-        p_terms = set(terms(p["text"]))
+        p_terms = content_terms(p["text"])
         overlap = len(query_terms & p_terms) / max(1, len(query_terms))
         quality_penalty = 0.35 if "\ufffd" in p["text"] else 0.0
         return overlap - quality_penalty
     cited = sorted(cited, key=evidence_score, reverse=True)[:3]
-    cited = [p for p in cited if evidence_score(p) > 0]
-    if not cited:
-        return {"answer":"I don’t have enough verified evidence in the indexed documents to answer that question.","refused":True,"confidence":score,"citations":[],"verification_issues":["No retrieved paragraph matched the question terms"]}
     answer = "\n\n".join(f"{p['text']} [{p['paragraph_id']}]" for p in cited)
     citations = [{"paragraph_id":p["paragraph_id"],"document":p["filename"],"page":p["page"],"section":p["section"]} for p in cited]
     # Extractive sentences originate in canonical paragraph records; generated

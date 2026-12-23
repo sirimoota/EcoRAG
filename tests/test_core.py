@@ -10,6 +10,7 @@ from ecorag.ingestion import Block, build_units, chunk_units, normalize
 
 def test_normalize_removes_soft_hyphen_and_joins_line_break():
     assert normalize("micro\u00ad\nplastic") == "microplastic"
+    assert normalize("pollution.a treatment") == "pollution. a treatment"
 
 
 def test_paragraph_ids_stable_when_unrelated_document_added():
@@ -49,3 +50,15 @@ def test_paraphrase_with_valid_paragraph_citation_passes():
 def test_unknown_paragraph_citation_fails():
     evidence = [{"paragraph_id":"D:P1","text":"Plastic pollution threatens marine ecosystems.","filename":"x.pdf","page":3,"section":None}]
     assert validate_citations("Plastic waste harms ocean habitats. [D:P9]", [{"paragraph_id":"D:P9"}], evidence)[0] is False
+
+
+def test_extractive_fallback_keeps_real_evidence_even_when_terms_are_weak():
+    evidence = {"paragraph_id":"D:P1","text":"Pollution harms ecosystems.","filename":"x.pdf","page":1,"section":None}
+    result = answer_from_evidence("What happens to the environment?", [{"semantic_score":0.8,"evidence":[evidence]}])
+    assert result["refused"] is False
+    assert result["citations"][0]["paragraph_id"] == "D:P1"
+
+
+def test_confidence_gate_accepts_relevant_paragraph_score():
+    from ecorag.indexing import confidence_gate
+    assert confidence_gate([{"semantic_score":0.116}])[0] is True

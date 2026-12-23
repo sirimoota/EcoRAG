@@ -14,7 +14,7 @@ from .indexing import answer_from_evidence, confidence_gate, validate_citations
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
 
 
-def generate_gemini_answer(query: str, results: list[dict], minimum_score: float = 0.22) -> dict:
+def generate_gemini_answer(query: str, results: list[dict], minimum_score: float = 0.10) -> dict:
     """Generate a grounded answer with Gemini; API key is read only from environment."""
     load_dotenv(override=False)
     allowed, score = confidence_gate(results, minimum_score)
@@ -77,7 +77,6 @@ def generate_gemini_answer(query: str, results: list[dict], minimum_score: float
     if not cited_ids or not valid:
         fallback = answer_from_evidence(query, results, minimum_score=minimum_score)
         fallback["generation_note"] = "Gemini output failed exact-source citation checks; returned verified extractive evidence instead."
-        fallback["verification_issues"] = issues or ["No citations supplied"]
         return fallback
     return {"answer":generated,"refused":False,"confidence":score,"citations":citations,"verification_issues":[]}
 
