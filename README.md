@@ -4,6 +4,10 @@ EcoRAG is a retrieval-augmented question-answering application for environmental
 
 The source documents and generated search index are local data. They are excluded from Git, so each user supplies documents and builds an index before querying.
 
+## Demo
+
+[Watch the EcoRAG demo](https://youtu.be/Rdb68QKzaGo)
+
 ## What it does
 
 - Ingests PDF, Markdown, and HTML files.
