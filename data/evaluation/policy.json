@@ -1,0 +1,4 @@
+{
+  "minimum_mean_recall_at_5": 0.8,
+  "minimum_mean_reciprocal_rank": 0.35
+}

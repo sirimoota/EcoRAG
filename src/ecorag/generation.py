@@ -8,7 +8,7 @@ import urllib.error
 import urllib.request
 
 from dotenv import load_dotenv
-from .indexing import answer_from_evidence, confidence_gate, validate_citations
+from .indexing import answer_from_evidence, confidence_gate, filter_relevant_results, validate_citations
 
 
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
@@ -17,6 +17,7 @@ DEFAULT_MODEL = "gemini-3.5-flash-lite"
 def generate_gemini_answer(query: str, results: list[dict], minimum_score: float = 0.10) -> dict:
     """Generate a grounded answer with Gemini; API key is read only from environment."""
     load_dotenv(override=False)
+    results = filter_relevant_results(query, results)
     allowed, score = confidence_gate(results, minimum_score)
     if not allowed:
         return {"answer":"I don’t have enough evidence in the indexed documents to answer that question.","refused":True,"confidence":score,"citations":[]}

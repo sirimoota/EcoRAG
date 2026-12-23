@@ -6,6 +6,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from ecorag.indexing import reciprocal_rank_fusion
 from ecorag.indexing import answer_from_evidence, validate_citations
 from ecorag.ingestion import Block, build_units, chunk_units, normalize
+from ecorag.evaluation import retrieval_metrics
+from fastapi.testclient import TestClient
+from ecorag.api import app
 
 
 def test_normalize_removes_soft_hyphen_and_joins_line_break():
@@ -59,6 +62,35 @@ def test_extractive_fallback_keeps_real_evidence_even_when_terms_are_weak():
     assert result["citations"][0]["paragraph_id"] == "D:P1"
 
 
+def test_answer_omits_evidence_about_a_different_pollution_topic():
+    relevant = {"paragraph_id":"D:P1","text":"Plastic pollution threatens coastal and marine ecosystems worldwide.","filename":"plastic.pdf","page":33,"section":None}
+    unrelated = {"paragraph_id":"D:P2","text":"Fine particulate matter causes health impacts across types of environmental pollution.","filename":"air.pdf","page":88,"section":None}
+    result = answer_from_evidence("What environmental impacts are caused by plastic pollution?", [{"semantic_score":0.9,"evidence":[relevant, unrelated]}])
+    assert result["refused"] is False
+    assert [c["paragraph_id"] for c in result["citations"]] == ["D:P1"]
+    assert "particulate" not in result["answer"]
+
+
+def test_answer_refuses_when_only_unrelated_topic_matches_semantically():
+    unrelated = {"paragraph_id":"D:P2","text":"Fine particulate matter causes health impacts across types of environmental pollution.","filename":"air.pdf","page":88,"section":None}
+    result = answer_from_evidence("What environmental impacts are caused by plastic pollution?", [{"semantic_score":0.9,"evidence":[unrelated]}])
+    assert result["refused"] is True
+    assert result["citations"] == []
+
+
 def test_confidence_gate_accepts_relevant_paragraph_score():
     from ecorag.indexing import confidence_gate
     assert confidence_gate([{"semantic_score":0.116}])[0] is True
+
+
+def test_retrieval_metrics_measure_recall_and_rank():
+    results = [{"doc_id":"A"},{"doc_id":"B"},{"doc_id":"C"}]
+    metric = retrieval_metrics({"B","C"},results,k=3)
+    assert metric["recall_at_k"] == 1.0
+    assert metric["reciprocal_rank"] == 0.5
+
+
+def test_api_health_and_query_validation():
+    client = TestClient(app)
+    assert client.get("/health").status_code == 200
+    assert client.post("/query",json={"question":"x"}).status_code == 422

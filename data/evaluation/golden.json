@@ -1,0 +1,10 @@
+{
+  "version": "2026-12-21-v1",
+  "examples": [
+    {"id":"plastic-impacts","question":"What are the environmental impacts of plastic pollution?","expected_documents":["SINGLEUSEPLASTIC-SUSTAINABILITY","TOWARDS-ZERO-WASTE","CHEMICALS-IN-PLASTICS"]},
+    {"id":"freshwater","question":"What are major threats to freshwater ecosystems?","expected_documents":["UNEP-FRESHWATER"]},
+    {"id":"air","question":"What causes air pollution and particulate matter?","expected_documents":["UNEP-AIR"]},
+    {"id":"soil","question":"What are the effects of land and soil pollution?","expected_documents":["UNEP-LAND-AND-SOIL","LAND-POLLUTION"]},
+    {"id":"oceans","question":"What pressures affect oceans and coastal ecosystems?","expected_documents":["UNEP-OCEANS-AND-COASTS"]}
+  ]
+}

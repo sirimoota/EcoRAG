@@ -17,10 +17,24 @@ def terms(text: str) -> list[str]:
 
 
 STOPWORDS = {"what", "are", "the", "of", "and", "or", "in", "to", "a", "an", "is", "for", "on", "with", "by", "from", "how", "does", "do", "this", "that"}
+GENERIC_QUERY_TERMS = {"environment", "environmental", "impact", "impacts", "effect", "effects", "cause", "causes", "caused", "consequence", "consequences", "result", "results", "issue", "issues", "problem", "problems", "affect", "affects", "affecting", "happen", "happens", "pollution", "pollutant", "pollutants"}
 
 
 def content_terms(text: str) -> set[str]:
     return {token for token in terms(text) if token not in STOPWORDS}
+
+
+def filter_relevant_results(query: str, results: list[dict]) -> list[dict]:
+    """Drop evidence that has no lexical match for the query's specific subject."""
+    focus = content_terms(query) - GENERIC_QUERY_TERMS
+    if not focus:
+        return results
+    filtered = []
+    for result in results:
+        evidence = [p for p in result.get("evidence", []) if focus & content_terms(p.get("text", ""))]
+        if evidence:
+            filtered.append({**result, "evidence": evidence})
+    return filtered
 
 
 def build_indexes(database: Path, output: Path, model_name: str = MODEL, batch_size: int = 64) -> dict:
@@ -133,7 +147,7 @@ def hybrid_search(query: str, output: Path, limit: int = 10, candidate_count: in
                         candidates.append((pid,cleaned,page,section))
                     filenames = {row[0]: row[1] for row in db.execute(f"SELECT paragraph_id,filename FROM paragraphs WHERE paragraph_id IN ({marks})", ids)}
                     pending.append((item, candidates, filenames))
-        flat = [p[1] for _, candidates, _ in pending for p in candidates]
+        flat = [p for _, candidates, _ in pending for p in candidates]
         vectors = similarity_model.encode([x[1] for x in flat], batch_size=64, normalize_embeddings=True, show_progress_bar=False)
         cursor = 0
         for item, candidates, filenames in pending:
@@ -184,6 +198,7 @@ def confidence_gate(results: list[dict], minimum_score: float = 0.10) -> tuple[b
 
 def answer_from_evidence(query: str, results: list[dict], minimum_score: float = 0.10) -> dict:
     """Produce a conservative extractive response with paragraph citations."""
+    results = filter_relevant_results(query, results)
     allowed, score = confidence_gate(results, minimum_score)
     if not allowed:
         return {"answer":"I don’t have enough evidence in the indexed documents to answer that question.","refused":True,"confidence":score,"citations":[]}

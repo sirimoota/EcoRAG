@@ -51,11 +51,20 @@ def main() -> None:
     parser.add_argument("--generate", action="store_true", help="Generate a grounded answer with Gemini API")
     parser.add_argument("--top-k", type=int, default=10)
     parser.add_argument("--rerank", action="store_true", help="Rerank hybrid candidates using a local Cross-Encoder")
+    parser.add_argument("--evaluate", type=Path, help="Run deterministic retrieval evaluation from a golden JSON dataset")
+    parser.add_argument("--evaluation-policy", type=Path, help="Policy JSON for hard evaluation release gates")
     parser.add_argument("--model", default="sentence-transformers/all-MiniLM-L6-v2")
     args = parser.parse_args()
     if args.build_index:
         from .indexing import build_indexes
         print(json.dumps(build_indexes(args.output / "paragraphs.sqlite3", args.output, args.model), indent=2))
+        return
+    if args.evaluate:
+        from .evaluation import evaluate_dataset
+        report=evaluate_dataset(args.evaluate,args.output,k=args.top_k,policy_path=args.evaluation_policy)
+        print(json.dumps(report,indent=2))
+        if report.get("gate",{}).get("passed") is False:
+            raise SystemExit(1)
         return
     if args.query:
         from .indexing import answer_from_evidence, retrieve
